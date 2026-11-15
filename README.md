@@ -104,14 +104,16 @@ Regenerate all of these with `python scripts/make_figures.py`.
 
 ## The design
 
-Four estimators, chosen so that a win can be attributed:
+Five estimators, chosen so that each one changes a single thing from the
+one before it and a win can therefore be attributed:
 
 | Estimator | Sees | Isolates |
 |---|---|---|
-| NLLS, no B1 correction | one voxel | naive baseline |
-| NLLS, with B1 correction | one voxel | the baseline to beat |
-| MLP | one voxel | learning, without spatial context |
-| U-Net | whole image | learning **plus** spatial context |
+| NLLS, no B1 correction | 1 pixel | naive baseline |
+| NLLS, with B1 correction | 1 pixel | the baseline to beat |
+| MLP | 1 pixel | learning, **without** spatial context |
+| U-Net | 92 pixels | learning **plus** local context, fixed mixing weights |
+| Swin Transformer | 224 pixels | wider context, **content-adaptive** mixing |
 
 The MLP is the control. Without it, a U-Net win cannot be separated into
 "learning helped" versus "smoothing helped".
@@ -222,9 +224,11 @@ completely.
 Two things worth noting. First, this is the project's central claim
 demonstrated with **no spatial context whatsoever** — a per-voxel network
 cannot smooth. So this is the *training-prior* mechanism (the "sink" effect
-of Gyori et al. 2022), cleanly separated from the *spatial smoothing* that
-the U-Net will add on top. Those are two distinct failure modes and this
-design can tell them apart.
+of Gyori et al. 2022), cleanly separated from the *spatial smoothing* the
+spatial models add on top. Those are two distinct failure modes and this
+design tells them apart: the U-Net carries the same +27 ms lesion bias as
+the MLP, while the Swin's is **−21 ms** — the opposite sign, and what
+blending with neighbouring tissue actually looks like.
 
 Second, caveats: one seed, one training run, no repetitions. The direction
 of the bias (upward, toward the grey-matter mode at 1331 ms) is *consistent*
@@ -232,7 +236,7 @@ with a training-prior sink but that mechanism has not been tested. Lesion
 retention is now measured properly by `src/qmri/retention.py`, which scores
 contrast across the lesion edge against a gapped reference ring rather than
 error inside the lesion mask — so a uniform global bias no longer counts as
-erasure. See `docs/literature.md`.
+erasure.
 
 ## The results database
 
@@ -345,22 +349,33 @@ end to end.
 ```
 src/qmri/forward.py    signal model, B1 field, Rician noise
 src/qmri/fit.py        DESPOT1 closed form + nonlinear least squares
-src/qmri/phantom.py    procedural brain, lesion insertion
 src/qmri/tissues.py    literature T1 values, with sources
-src/qmri/dataset.py    splits, caching, per-voxel feature tables
-src/qmri/models.py     VoxelMLP (the per-voxel control)
-src/qmri/training.py   shared training loop, early stopping
+src/qmri/phantom.py    procedural brain, lesion insertion
+src/qmri/brainweb.py   BrainWeb reader, partial-volume signal mixing
+src/qmri/dataset.py    splits, caching, voxel tables and image tensors
+src/qmri/models.py     VoxelMLP, U-Net, measured receptive field
+src/qmri/swin.py       Swin Transformer: window attention, shifted windows
+src/qmri/training.py   shared training loop, masked loss, early stopping
+src/qmri/retention.py  lesion contrast recovery -- the headline metric
+src/qmri/evaluate.py   per-tissue bias and scatter, RMSE, retention
+src/qmri/methods.py    loads every trained method for scoring
+src/qmri/database.py   SQLite schema for runs, tissues and lesions
 
 scripts/verify_signal_model.py  signal curves + noiseless round-trip check
 scripts/fit_one_phantom.py      end-to-end demo on a single phantom
 scripts/build_dataset.py        generate and cache train/val/test
 scripts/fit_baseline.py         classical fits over a split (slow, cached)
-scripts/train_mlp.py            train the MLP and score it
+scripts/train_mlp.py            train the per-voxel MLP
+scripts/train_spatial.py        train the U-Net or the Swin Transformer
+scripts/record_results.py       score every method into the database
+scripts/make_figures.py         regenerate every figure in figures/
+scripts/plot_predicted_vs_true.py  predicted-vs-true scatter per method
 
-docs/literature.md     search plan and the values still needing citations
+notebooks/colab_train.ipynb  training on a free GPU
+figures/               report figures (tracked, so results are visible here)
 tests/                 correctness of everything in src/
 data/                  datasets and cached fits (gitignored)
-outputs/               figures and trained models (gitignored)
+outputs/               trained models (gitignored)
 ```
 
 ## Notes on values
