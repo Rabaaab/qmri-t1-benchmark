@@ -1,15 +1,15 @@
 # qmri-t1-benchmark
 
-Do convolutional networks estimate T1 more accurately than voxel-wise
-fitting — or do they just smooth away the lesions we are looking for?
+Do neural networks estimate T1 more accurately than voxel-wise fitting —
+or do they just smooth away the lesions we are looking for?
 
 ## The question
 
 Quantitative MRI aims to measure a physical tissue property (here T1, the
 spin-lattice relaxation time) rather than produce a picture whose brightness
 is arbitrary. The standard estimator fits a physical signal model to a handful
-of images **one voxel at a time, independently**. A CNN can use spatial
-context instead, which should help — but a network trained on normal anatomy
+of images **one voxel at a time, independently**. A network can use spatial
+context instead, which should help — but a model trained on normal anatomy
 has every incentive to smooth a 3-voxel lesion out of existence, and it will
 still report a lower overall error when it does.
 
