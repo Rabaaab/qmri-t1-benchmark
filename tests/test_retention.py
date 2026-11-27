@@ -11,8 +11,10 @@ import pytest
 
 from qmri.phantom import Lesion, disc_mask
 from qmri.retention import (
+    equivalent_lesion,
     lesion_masks,
     lesion_retention,
+    mask_retention,
     retention_sensitivity,
 )
 
@@ -192,3 +194,41 @@ def test_sensitivity_sweeps_the_gap(scene):
     # provably is not driving the answer.
     for value in swept.values():
         assert value == pytest.approx(1.0, abs=1e-9)
+
+
+def test_mask_retention_agrees_with_disc_version():
+    """The irregular-shape path must reproduce the disc path on a disc.
+
+    The two build their reference ring differently -- one draws two discs
+    and subtracts, the other dilates the lesion outline twice -- so the
+    rings are not byte-identical. What has to match is the retention ratio,
+    since that is the number every table reports.
+    """
+    rng = np.random.default_rng(0)
+    shape = (64, 64)
+    for radius in (1.5, 2.0, 3.0, 4.0, 6.0):
+        lesion = Lesion(row=32, col=32, radius_px=radius, t1_ms=1200.0)
+        core, _ = lesion_masks(shape, lesion)
+        truth = np.full(shape, 832.0)
+        truth[core] = 1200.0
+        estimate = truth + rng.normal(0.0, 15.0, shape)
+        host = ~core
+
+        by_disc = lesion_retention(estimate, truth, lesion, host)
+        by_mask = mask_retention(estimate, truth, core, host, t1_ms=1200.0)
+        assert by_disc is not None and by_mask is not None
+        assert abs(by_disc.ratio - by_mask.ratio) < 0.01
+
+
+def test_equivalent_lesion_reports_area_equivalent_radius():
+    core = disc_mask((64, 64), (32, 32), 4.0)
+    lesion = equivalent_lesion(core, t1_ms=1200.0)
+    assert abs(lesion.radius_px - 4.0) < 0.1
+    assert (lesion.row, lesion.col) == (32, 32)
+
+
+def test_mask_retention_needs_a_nonempty_core():
+    shape = (32, 32)
+    assert mask_retention(
+        np.zeros(shape), np.zeros(shape), np.zeros(shape, bool), np.ones(shape, bool)
+    ) is None

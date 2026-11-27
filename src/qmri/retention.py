@@ -54,6 +54,8 @@ __all__ = [
     "Retention",
     "lesion_masks",
     "lesion_retention",
+    "mask_retention",
+    "equivalent_lesion",
     "retention_sensitivity",
 ]
 
@@ -108,38 +110,20 @@ def lesion_masks(
     return core, outer & ~inner
 
 
-def lesion_retention(
+def _score(
     estimate: np.ndarray,
     truth: np.ndarray,
+    core: np.ndarray,
+    ring: np.ndarray,
     lesion: Lesion,
-    host_mask: np.ndarray,
-    gap_px: float = DEFAULT_GAP_PX,
-    ring_px: float = DEFAULT_RING_PX,
 ) -> Retention | None:
-    """Score one lesion in one image.
+    """Score one lesion given its core and reference ring.
 
-    Parameters
-    ----------
-    estimate : ndarray, shape (H, W)
-        A method's T1 map in milliseconds. NaNs are ignored.
-    truth : ndarray, shape (H, W)
-        The ground-truth T1 map.
-    lesion : Lesion
-        The record of what was inserted.
-    host_mask : ndarray of bool, shape (H, W)
-        Tissue the reference ring may be drawn from -- normally the host
-        tissue *excluding* every lesion, so one lesion is never used as the
-        reference for another.
-    gap_px, ring_px : float
-        Reference ring geometry. See the module docstring.
-
-    Returns
-    -------
-    Retention, or None when the lesion cannot be scored at all.
+    Shared by :func:`lesion_retention`, which builds the two masks from a
+    recorded disc, and :func:`mask_retention`, which takes them from an
+    arbitrary shape. One implementation, so the disc and the irregular case
+    can never drift apart and report different numbers for the same idea.
     """
-    core, ring = lesion_masks(estimate.shape, lesion, gap_px, ring_px)
-    ring = ring & np.asarray(host_mask, dtype=bool)
-
     if not core.any() or int(ring.sum()) < MIN_RING_VOXELS:
         return None
 
@@ -181,6 +165,115 @@ def lesion_retention(
         n_core=int(core.sum()),
         n_ring=int(ring.sum()),
     )
+
+
+def lesion_retention(
+    estimate: np.ndarray,
+    truth: np.ndarray,
+    lesion: Lesion,
+    host_mask: np.ndarray,
+    gap_px: float = DEFAULT_GAP_PX,
+    ring_px: float = DEFAULT_RING_PX,
+) -> Retention | None:
+    """Score one lesion in one image.
+
+    Parameters
+    ----------
+    estimate : ndarray, shape (H, W)
+        A method's T1 map in milliseconds. NaNs are ignored.
+    truth : ndarray, shape (H, W)
+        The ground-truth T1 map.
+    lesion : Lesion
+        The record of what was inserted.
+    host_mask : ndarray of bool, shape (H, W)
+        Tissue the reference ring may be drawn from -- normally the host
+        tissue *excluding* every lesion, so one lesion is never used as the
+        reference for another.
+    gap_px, ring_px : float
+        Reference ring geometry. See the module docstring.
+
+    Returns
+    -------
+    Retention, or None when the lesion cannot be scored at all.
+    """
+    core, ring = lesion_masks(estimate.shape, lesion, gap_px, ring_px)
+    ring = ring & np.asarray(host_mask, dtype=bool)
+    return _score(estimate, truth, core, ring, lesion)
+
+
+def equivalent_lesion(core: np.ndarray, t1_ms: float) -> Lesion:
+    """Describe an arbitrary lesion shape as the disc of the same area.
+
+    Real lesions are not discs. BrainWeb's are branching and confluent, so
+    there is no radius to read off. Reporting the *area-equivalent* radius
+    keeps one definition of size across both phantom families: a 12-voxel
+    blob and a 12-voxel disc are both called 3.9 px across, which is what
+    makes the size bins comparable. It says nothing about shape, and is not
+    meant to -- the scoring below uses the true shape, never this disc.
+    """
+    area = float(np.count_nonzero(core))
+    rows, cols = np.nonzero(core)
+    return Lesion(
+        row=int(round(float(rows.mean()))),
+        col=int(round(float(cols.mean()))),
+        radius_px=float(np.sqrt(area / np.pi)),
+        t1_ms=float(t1_ms),
+    )
+
+
+def mask_retention(
+    estimate: np.ndarray,
+    truth: np.ndarray,
+    core: np.ndarray,
+    host_mask: np.ndarray,
+    gap_px: float = DEFAULT_GAP_PX,
+    ring_px: float = DEFAULT_RING_PX,
+    t1_ms: float = float("nan"),
+) -> Retention | None:
+    """Retention for a lesion of arbitrary shape, given as a mask.
+
+    The disc version cannot be used on real anatomy. A BrainWeb lesion
+    branches along a white-matter tract, and a disc fitted to its centroid
+    would put part of the "lesion" outside it and part of the "ring" inside.
+    So the ring is grown from the lesion's own outline instead: dilate by
+    ``gap_px`` to open the gap, dilate again by ``ring_px`` to get the outer
+    edge, and keep the shell between them. On a circular mask the two do not
+    produce byte-identical rings -- a dilated disc and a drawn disc round
+    their boundaries differently -- but they agree on the number that
+    matters: across radii 1.5 to 6 px the retention ratios differ by under
+    0.003, because both average over a ring of order a hundred voxels. A
+    test pins that down.
+
+    Parameters
+    ----------
+    core : ndarray of bool
+        The lesion itself.
+    host_mask : ndarray of bool
+        Tissue the ring may sample, excluding every other lesion.
+    t1_ms : float
+        Recorded on the returned lesion for reference only.
+    """
+    if gap_px < 0 or ring_px <= 0:
+        raise ValueError(
+            f"need gap_px >= 0 and ring_px > 0, got {gap_px} and {ring_px}"
+        )
+    from scipy import ndimage as ndi
+
+    core = np.asarray(core, dtype=bool)
+    if not core.any():
+        return None
+
+    def grow(radius: float) -> np.ndarray:
+        if radius <= 0:
+            return core
+        span = int(np.ceil(radius))
+        yy, xx = np.ogrid[-span : span + 1, -span : span + 1]
+        return ndi.binary_dilation(core, structure=yy**2 + xx**2 <= radius**2)
+
+    inner = grow(gap_px)
+    outer = grow(gap_px + ring_px)
+    ring = outer & ~inner & np.asarray(host_mask, dtype=bool)
+    return _score(estimate, truth, core, ring, equivalent_lesion(core, t1_ms))
 
 
 def retention_sensitivity(

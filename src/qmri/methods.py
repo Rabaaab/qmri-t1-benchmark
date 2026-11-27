@@ -27,7 +27,7 @@ from qmri.dataset import Dataset, scatter_to_maps, to_image_tensors, to_voxel_ta
 from qmri.models import UNet, VoxelMLP
 from qmri.swin import SwinUNet
 
-__all__ = ["METHOD_ORDER", "load_methods", "describe_methods"]
+__all__ = ["METHOD_ORDER", "load_methods", "network_methods", "describe_methods"]
 
 # No context -> local context -> global context.
 METHOD_ORDER = (
@@ -72,6 +72,28 @@ def load_methods(
         with np.load(baseline) as f:
             found["Classical fit (no B1)"] = f["naive"]
             found["Classical fit (+B1)"] = f["corrected"]
+
+    found.update(network_methods(test_set, outputs_dir))
+
+    return {name: found[name] for name in METHOD_ORDER if name in found}
+
+
+def network_methods(
+    test_set: Dataset, outputs_dir: str | Path
+) -> dict[str, np.ndarray]:
+    """Every trained network's T1 map over ``test_set``, in milliseconds.
+
+    Split out of :func:`load_methods` so that a test set with no cached
+    classical fits -- the BrainWeb slices, which are not part of the
+    benchmark split -- runs the models through exactly the same code. If
+    this lived twice, the two copies would eventually load a checkpoint
+    with different settings and two tables in the report would stop
+    agreeing for reasons nobody could find.
+
+    Missing checkpoints are skipped rather than raised, as above.
+    """
+    outputs_dir = Path(outputs_dir)
+    found: dict[str, np.ndarray] = {}
 
     mlp_path = outputs_dir / "mlp.pt"
     if mlp_path.exists():
@@ -124,7 +146,7 @@ def load_methods(
                 maps[i] = model.predict_ms(batch).numpy()[0]
         found[label] = maps
 
-    return {name: found[name] for name in METHOD_ORDER if name in found}
+    return found
 
 
 def describe_methods(outputs_dir: str | Path) -> dict[str, dict]:
