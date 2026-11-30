@@ -3,6 +3,15 @@
 Do neural networks estimate T1 more accurately than voxel-wise fitting —
 or do they just smooth away the lesions we are looking for?
 
+**Result.** Spatial context costs **13.8 points of lesion contrast** on lesions
+2-4 px across, and nothing beyond 8 px, measured against a voxel-wise *learned
+control* that separates the cost of context from the cost of learning. The
+effect reproduces on real BrainWeb anatomy **without retraining**, where it is
+larger: **19.8 points**, with 16 of 16 lesions in that size class losing
+contrast. Whole-image error is blind to all of it -- the model with the best
+overall RMSE is the worst on lesions, scoring R2 **+99.8%** over the brain and
+**-58%** on lesion voxels alone.
+
 ## The question
 
 Quantitative MRI aims to measure a physical tissue property (here T1, the
@@ -102,6 +111,68 @@ models are not yet shown to exceed run-to-run variation.
 
 Regenerate all of these with `python scripts/make_figures.py`.
 
+## Does it survive real anatomy?
+
+The phantoms above are ellipses, so the obvious objection is that the effect is
+an artefact of synthetic geometry. It is not.
+
+The three trained models are applied **without retraining** to 14 slices of the
+BrainWeb MS phantom: one real brain, 259,538 brain voxels, 75 connected lesion
+components of which 66 are scorable. Every acquisition setting is identical to
+the benchmark, so **anatomy is the only variable that changes**.
+
+| retention | 1-2 px | 2-4 px | 4-6 px | 6-8 px | 8+ px |
+|---|---|---|---|---|---|
+| Classical fit (+B1) | 1.036 | 1.003 | 0.998 | 0.997 | 1.000 |
+| MLP (no context) | 0.918 | **1.003** | 1.057 | 1.055 | 1.090 |
+| U-Net (92 px) | 0.832 | **0.805** | 0.955 | 1.018 | 1.089 |
+| Swin (224 px) | 0.944 | 0.884 | 0.926 | 0.926 | 0.958 |
+| *n lesions* | *20* | *16* | *20* | *7* | *3* |
+
+The 2-4 px column carries it. The control loses nothing (1.003); the U-Net falls
+to 0.805. Same training data, same noise, same B1, same lesions -- the only
+difference between those two numbers is how much image may influence one voxel.
+On the procedural phantoms the U-Net scored 0.928 there, so **the effect is
+stronger on real anatomy, not weaker**: 19.8 points against 13.8.
+
+Three checks, because a convenient result deserves suspicion. All 16 of 16
+U-Net lesions in that class score below 1.00 (under a null effect, that
+one-sided agreement has probability about 1.5e-5). Pushing the reference ring
+out by 1, 2, 3 and 4 px gives 0.825, 0.805, 0.834, 0.825, so the ring geometry
+does not carry it. And the corrected fit stays flat at 0.997-1.003 across every
+size, so the measurement chain is not manufacturing a size trend of its own.
+
+**Scoring on BrainWeb needs a different ground truth.** 86% of its lesion tissue
+sits in partial-volume voxels (3,792 above fraction 0.5, only 513 above 0.95),
+and a mixed voxel has no single true T1 -- signals mix linearly, T1 values do
+not. Applying a purity cut would delete almost every small lesion and keep only
+the interiors of the large ones, erasing the result by construction. So the
+reference here is the **best single-T1 fit of the noiseless signal at the true
+B1**: the best answer any perfect voxel-wise estimator could give. It exists in
+every voxel, and the only things that can move a method away from it are noise,
+the assumed B1, and context. Note that a corrected classical fit therefore
+scores 1.00 against it *by construction* -- that is a check on the measurement
+chain, not a result.
+
+A second finding falls out of it. Splitting RMSE by voxel purity:
+
+| RMSE (ms) | pure voxels (163,861) | mixed voxels (95,677) |
+|---|---|---|
+| Classical fit (+B1) | 53.7 | **54.7** |
+| MLP | **31.2** | 123.3 |
+| U-Net | 37.9 | 125.9 |
+| Swin | 43.8 | 104.8 |
+
+On pure voxels all three networks beat the classical fit. On mixed voxels they
+are three to four times worse, while the fit does not notice the difference at
+all. The procedural phantoms contain no mixed voxels, so partial volume is
+outside the networks' training distribution, while fitting a mixed voxel's
+signal is the same computation as any other. **A learned estimator inherits the
+limits of its training distribution; a physics fit does not.**
+
+Reproduce with `python scripts/evaluate_brainweb.py` (about 40 minutes: three
+full classical fits, then cached).
+
 ## The design
 
 Five estimators, chosen so that each one changes a single thing from the
@@ -133,6 +204,8 @@ than those seen in training.
 - [x] U-Net (trained, `outputs/unet_d3.pt`; results below)
 - [x] Swin Transformer (trained, `outputs/swin_d2.pt`; results below)
 - [x] Lesion retention experiment (`src/qmri/retention.py`; figure and table below)
+- [x] Generalisation to real anatomy (BrainWeb, no retraining --
+      `scripts/evaluate_brainweb.py`)
 - [ ] Out-of-distribution B1 test (not started — `b1_amplitude` is a dataset
       parameter, but no script trains on mild fields and tests on severe ones)
 
@@ -352,6 +425,7 @@ src/qmri/fit.py        DESPOT1 closed form + nonlinear least squares
 src/qmri/tissues.py    literature T1 values, with sources
 src/qmri/phantom.py    procedural brain, lesion insertion
 src/qmri/brainweb.py   BrainWeb reader, partial-volume signal mixing
+src/qmri/brainweb_eval.py  model-consistent truth, scoring on BrainWeb
 src/qmri/dataset.py    splits, caching, voxel tables and image tensors
 src/qmri/models.py     VoxelMLP, U-Net, measured receptive field
 src/qmri/swin.py       Swin Transformer: window attention, shifted windows
@@ -368,6 +442,7 @@ scripts/fit_baseline.py         classical fits over a split (slow, cached)
 scripts/train_mlp.py            train the per-voxel MLP
 scripts/train_spatial.py        train the U-Net or the Swin Transformer
 scripts/record_results.py       score every method into the database
+scripts/evaluate_brainweb.py    generalisation test on BrainWeb slices
 scripts/make_figures.py         regenerate every figure in figures/
 scripts/plot_predicted_vs_true.py  predicted-vs-true scatter per method
 
